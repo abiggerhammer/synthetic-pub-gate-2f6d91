@@ -1,0 +1,63 @@
+name: Synthetic publication gate
+on:
+  push:
+    branches:
+      - hamster/admitted/public-gate-proof
+      - hamster/admitted/public-gate-denial
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize]
+permissions:
+  contents: read
+jobs:
+  gate:
+    name: synthetic-publication-gate-v1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Admit exact synthetic subject before checkout
+        shell: bash
+        env:
+          FIXTURE_REPO_ID: ${{ github.repository_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_HEAD: ${{ github.ref_name }}
+          PR_HEAD: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO_ID: ${{ github.event.pull_request.head.repo.id }}
+        run: |
+          set -euo pipefail
+          test "$FIXTURE_REPO_ID" = 1493324609
+          case "$EVENT_NAME" in
+            push) source_ref="$PUSH_HEAD" ;;
+            pull_request)
+              test "$PR_HEAD_REPO_ID" = 1493324609
+              source_ref="$PR_HEAD"
+              ;;
+            *) exit 1 ;;
+          esac
+          case "$source_ref" in
+            hamster/admitted/public-gate-proof) expected='^(P1|P2)$' ;;
+            hamster/admitted/public-gate-denial) expected='^CANARY$' ;;
+            *) exit 1 ;;
+          esac
+          printf 'EXPECTED_FIXTURE=%s\n' "$expected" >> "$GITHUB_ENV"
+      - name: Read exact event-selected source without retained credentials
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          fetch-tags: false
+          submodules: false
+      - name: Verify the exact synthetic marker
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f fixture-state.txt && test ! -L fixture-state.txt
+          case "$EXPECTED_FIXTURE" in
+            '^(P1|P2)$')
+              cmp -s fixture-state.txt <(printf 'P1\n') ||
+                cmp -s fixture-state.txt <(printf 'P2\n')
+              ;;
+            '^CANARY$') cmp -s fixture-state.txt <(printf 'CANARY\n') ;;
+            *) exit 1 ;;
+          esac
+          printf '%s\n' SYNTHETIC_PUBLICATION_GATE_PASS
