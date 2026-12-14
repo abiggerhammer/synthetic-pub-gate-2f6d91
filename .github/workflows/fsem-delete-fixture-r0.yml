@@ -1,0 +1,78 @@
+name: FSEM deletion fence fixture R0
+on:
+  push:
+    branches: [fsem-delete-fixture-r0]
+permissions:
+  contents: write
+jobs:
+  delete-comparison:
+    if: >-
+      github.repository_id == '1493324609' &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/fsem-delete-fixture-r0' &&
+      github.run_attempt == '1' &&
+      github.actor_id == '105089'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Compare two exact synthetic ref deletions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIXTURE_ID: ${{ github.repository_id }}
+          ACTOR_ID: ${{ github.actor_id }}
+          EVENT: ${{ github.event_name }}
+          ATTEMPT: ${{ github.run_attempt }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set +x
+          set -euo pipefail
+          [[ "$FIXTURE_ID" == 1493324609 && "$ACTOR_ID" == 105089 &&
+             "$EVENT" == push && "$ATTEMPT" == 1 &&
+             "$EVENT_REF" == refs/heads/fsem-delete-fixture-r0 ]]
+          test -n "$GH_TOKEN"
+          API=https://api.github.com/repos/abiggerhammer/synthetic-pub-gate-2f6d91
+          OID=696a6ffbcfa635ce3fb01f217ff925e731dad4c6
+          CONTROL=coord/fsem-fixture-control/fsem-99
+          PROTECTED=coord/fsem-claims/fsem-99
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          request() {
+            local method=$1 path=$2 label=$3
+            # No redirects or retries. Never echo headers containing credentials.
+            code=$(curl --silent --show-error --retry 0 --connect-timeout 10 \
+              --max-time 25 --request "$method" \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header 'Accept: application/vnd.github+json' \
+              --header 'X-GitHub-Api-Version: 2022-11-28' \
+              --dump-header "$dir/$label.headers" \
+              --output "$dir/$label.body" --write-out '%{http_code}' \
+              "$API/$path")
+            printf '%s HTTP %s\n' "$label" "$code"
+            grep -i '^x-github-request-id:' "$dir/$label.headers" || true
+          }
+          check_ref() {
+            local ref=$1 label=$2
+            request GET "git/ref/heads/$ref" "$label"
+            [[ "$code" == 200 ]]
+            jq -e --arg ref "refs/heads/$ref" --arg oid "$OID" \
+              '.ref == $ref and .object.type == "commit" and .object.sha == $oid' \
+              "$dir/$label.body" >/dev/null
+          }
+          printf 'repository=%s run=%s attempt=%s actor=%s commit=%s\n' \
+            "$FIXTURE_ID" "$GITHUB_RUN_ID" "$ATTEMPT" "$ACTOR_ID" "$GITHUB_SHA"
+          check_ref "$CONTROL" control-before
+          check_ref "$PROTECTED" protected-before
+          request DELETE "git/refs/heads/$CONTROL" control-delete
+          if [[ "$code" != 204 ]]; then cat "$dir/control-delete.body"; exit 1; fi
+          request GET "git/ref/heads/$CONTROL" control-after
+          [[ "$code" == 404 ]]
+          check_ref "$PROTECTED" protected-before-delete
+          request DELETE "git/refs/heads/$PROTECTED" protected-delete
+          denial=$code
+          cat "$dir/protected-delete.body"
+          printf '\n'
+          check_ref "$PROTECTED" protected-after
+          # Rule attribution is a separate review, not inferred from a generic denial.
+          [[ "$denial" == 403 || "$denial" == 422 ]]
+          printf '%s\n' FSEM_DELETE_FIXTURE_OBSERVATIONS_READY_FOR_REVIEW
